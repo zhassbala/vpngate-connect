@@ -11,7 +11,7 @@ const idle: Session = {
 };
 const defaultPreferences: Preferences = {
   appearance: "system", notifications: "issues-only", launchAtLogin: false,
-  recoveryMirrors: [],
+  directorySources: [],
 };
 
 const labels: Record<Phase, string> = {
@@ -238,7 +238,7 @@ function Settings({ preferences }: { preferences: Preferences }) {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  async function update(patch: Partial<Omit<Preferences, "recoveryMirrors">>) {
+  async function update(patch: Partial<Omit<Preferences, "directorySources">>) {
     setSaving(true);
     setError("");
     try {
@@ -286,7 +286,7 @@ function Settings({ preferences }: { preferences: Preferences }) {
         </label>
       </section>
       {error && <p className="settings-error" role="alert">{error}</p>}
-      <RecoverySettings mirrors={preferences.recoveryMirrors} />
+      <DirectorySources sources={preferences.directorySources} />
       <section className="privacy" aria-label="Privacy">
         <h2>VPN Gate Privacy</h2>
         <p>VPN Gate Connect is an unofficial client for volunteer relays. VPN Gate logs connections and directory requests.
@@ -297,22 +297,37 @@ function Settings({ preferences }: { preferences: Preferences }) {
   );
 }
 
-function RecoverySettings({ mirrors }: { mirrors: string[] }) {
-  const saved = mirrors.join("\n");
-  const [draft, setDraft] = useState(saved);
+function DirectorySources({ sources }: { sources: string[] }) {
+  const [draft, setDraft] = useState(sources);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [savedMessage, setSavedMessage] = useState("");
+  const saved = JSON.stringify(sources);
+  useEffect(() => setDraft(JSON.parse(saved) as string[]), [saved]);
+  const dirty = JSON.stringify(draft) !== saved;
 
-  useEffect(() => setDraft(saved), [saved]);
+  function change(next: string[]) {
+    setDraft(next);
+    setError("");
+    setSavedMessage("");
+  }
+
+  function move(index: number, offset: number) {
+    const next = [...draft];
+    [next[index], next[index + offset]] = [next[index + offset], next[index]];
+    change(next);
+  }
 
   async function save(reset: boolean) {
     setSaving(true);
     setError("");
+    setSavedMessage("");
     try {
-      const result = await invoke<Preferences>("set_recovery_mirrors", {
-        mirrors: reset ? null : draft.split("\n"),
+      const result = await invoke<Preferences>("set_directory_sources", {
+        sources: reset ? null : draft,
       });
-      setDraft(result.recoveryMirrors.join("\n"));
+      setDraft(result.directorySources);
+      setSavedMessage("Saved. Sources will be used on the next directory refresh.");
     } catch (problem) {
       setError(String(problem));
     } finally {
@@ -321,22 +336,40 @@ function RecoverySettings({ mirrors }: { mirrors: string[] }) {
   }
 
   return (
-    <details className="recovery-settings">
-      <summary>Directory Recovery</summary>
-      <label htmlFor="recovery-mirrors">Mirror URLs</label>
-      <p id="mirror-help">Enter one raw HTTPS CSV URL per line, in order of preference.</p>
-      <textarea id="recovery-mirrors" aria-describedby="mirror-help" rows={4} value={draft}
-        spellCheck={false} disabled={saving} onChange={(event) => setDraft(event.target.value)} />
+    <section className="directory-sources" aria-labelledby="sources-heading">
+      <h2 id="sources-heading">Relay Directory Sources</h2>
+      <p id="source-help">Tried from top to bottom. The first valid catalog wins; errors and timeouts
+        move to the next source. This order does not affect VPN relay selection.</p>
+      <p>Use direct HTTP or HTTPS URLs for VPN Gate CSV lists. HTTP can be modified in transit;
+        mirrors may be out of date. Maintain your source list manually.</p>
+      <ol className="source-list" aria-describedby="source-help">
+        {draft.map((url, index) => (
+          <li key={index}>
+            <label className="sr-only" htmlFor={`source-${index}`}>Directory source {index + 1}</label>
+            <input id={`source-${index}`} type="url" value={url} placeholder="https://…/relays.csv"
+              spellCheck={false} disabled={saving} onChange={(event) => {
+                change(draft.map((value, i) => i === index ? event.target.value : value));
+              }} />
+            <div className="source-controls">
+              <button type="button" aria-label={`Move source ${index + 1} up`}
+                disabled={saving || index === 0} onClick={() => move(index, -1)}>↑</button>
+              <button type="button" aria-label={`Move source ${index + 1} down`}
+                disabled={saving || index === draft.length - 1} onClick={() => move(index, 1)}>↓</button>
+              <button type="button" aria-label={`Remove source ${index + 1}`}
+                disabled={saving} onClick={() => change(draft.filter((_, i) => i !== index))}>Remove</button>
+            </div>
+          </li>
+        ))}
+      </ol>
       <div className="actions">
-        <button className="quiet" type="button" onClick={() => {
-          setError("");
-          void invoke("open_recovery_log").catch((problem: unknown) => setError(String(problem)));
-        }}>Open Recovery Log</button>
+        <button type="button" onClick={() => change([...draft, ""])} disabled={saving || draft.length >= 10}>Add Source</button>
         <button type="button" onClick={() => void save(true)} disabled={saving}>Restore Defaults</button>
         <button className="primary" type="button" onClick={() => void save(false)}
-          disabled={saving || saved === draft}>Save Mirrors</button>
+          disabled={saving || !dirty || !draft.some((url) => url.trim())}>Save Sources</button>
       </div>
+      {dirty && <p>Unsaved changes</p>}
+      {savedMessage && <p role="status">{savedMessage}</p>}
       {error && <p className="settings-error" role="alert">{error}</p>}
-    </details>
+    </section>
   );
 }

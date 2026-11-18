@@ -9,8 +9,6 @@ pub mod model;
 pub mod probe;
 pub mod profile;
 pub mod protocol;
-mod recovery;
-mod recovery_log;
 
 pub mod store;
 pub mod supervisor;

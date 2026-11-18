@@ -21,7 +21,7 @@ fi
 /bin/bash scripts/build-macos-openvpn.sh
 npm ci
 npm --prefix apps/desktop ci
-cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin helper --bin directory-worker
+cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin helper
 npm run tauri build -- --bundles app
 
 # Finish the app Tauri reports so that path is also usable after packaging.
@@ -31,9 +31,9 @@ contents="$app/Contents"
 launcher="$contents/Library/LoginItems/VPN Gate Connect Login.app"
 engine_dir=${VPNGATE_ENGINE_BUILD_DIR:-"$out/engine"}
 mkdir -p "$contents/Library/LaunchDaemons" "$contents/Resources/Sources" "$launcher/Contents/MacOS"
-cp src-tauri/target/release/helper src-tauri/target/release/directory-worker "$macos/"
+cp src-tauri/target/release/helper "$macos/"
 cp "$engine_dir/prefix/sbin/openvpn" "$macos/openvpn"
-rm -f "$macos/render-config"
+rm -f "$macos/render-config" "$macos/directory-worker"
 cp packaging/helper.plist "$contents/Library/LaunchDaemons/app.vpngateconnect.helper.v1.plist"
 cp packaging/login.plist "$launcher/Contents/Info.plist"
 swiftc -O -target arm64-apple-macos13.0 -module-cache-path "$SWIFT_MODULE_CACHE_PATH" \
@@ -42,7 +42,7 @@ cp packaging/NOTICE.txt "$contents/Resources/"
 cp "$engine_dir"/sources/*.tar.gz "$engine_dir"/sources/*.txt "$contents/Resources/Sources/"
 cp scripts/build-macos-openvpn.sh "$contents/Resources/Sources/"
 
-for name in openvpn directory-worker; do
+for name in openvpn helper; do
     [[ -f "$macos/$name" && -x "$macos/$name" ]] || { echo "Missing executable: $macos/$name" >&2; exit 1; }
 done
 
@@ -63,9 +63,11 @@ if [[ -z "$identity" ]]; then
     /usr/bin/codesign --verify --deep --strict "$app"
     preview="$out/VPN Gate Connect (Unsigned Preview).app"
     /usr/bin/ditto "$app" "$preview"
+    rm -f "$preview/Contents/MacOS/directory-worker"
+    /usr/bin/codesign --force --deep --sign - "$preview"
     /usr/bin/codesign --verify --deep --strict "$preview"
     printf 'Open the packaged preview at:\n  %s\n' "$preview"
-    echo "Directory recovery is included. The privileged VPN helper requires a Developer ID build."
+    echo "Relay directory sources are configurable in Settings. The privileged VPN helper requires a Developer ID build."
     exit 0
 fi
 
@@ -74,7 +76,6 @@ sign() {
 }
 sign --identifier app.vpngateconnect.openvpn "$macos/openvpn"
 sign --identifier app.vpngateconnect.helper.v1 "$macos/helper"
-sign --identifier app.vpngateconnect.directory-worker "$macos/directory-worker"
 sign "$launcher"
 sign --entitlements src-tauri/entitlements.plist "$app"
 /usr/bin/codesign --verify --deep --strict "$app"

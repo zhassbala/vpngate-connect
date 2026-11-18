@@ -30,5 +30,5 @@ export type Preferences = {
   appearance: "system" | "light" | "dark";
   notifications: "issues-only" | "all" | "off";
   launchAtLogin: boolean;
-  recoveryMirrors: string[];
+  directorySources: string[];
 };

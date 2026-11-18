@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
-use tokio::sync::{oneshot, watch, Mutex as AsyncMutex};
+use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
 use crate::directory;
 use crate::install_dev::{dev_helper_is_current, install_dev_helper};
@@ -13,8 +13,6 @@ use crate::macos;
 use crate::model::{Server, ServerRow};
 use crate::probe;
 use crate::protocol::{self, SessionRelay, Snapshot};
-use crate::recovery;
-use crate::recovery_log::RecoveryLog;
 use crate::store::{
     unix_seconds, Appearance, Notifications, Preferences, Store, FRESH_FOR_SECONDS,
 };
@@ -23,8 +21,6 @@ use crate::supervisor;
 struct AppState {
     directory: Mutex<Directory>,
     refresh_lock: AsyncMutex<()>,
-    recovery_lock: AsyncMutex<()>,
-    recovery_cancel: watch::Sender<()>,
     session: Mutex<UiStatus>,
     operation: AsyncMutex<()>,
     teardown: AsyncMutex<()>,
@@ -171,82 +167,29 @@ async fn refresh(app: AppHandle) -> ListResponse {
         directory.error = None;
     }
     emit_list(&app);
-    let mut cancelled = state.recovery_cancel.subscribe();
-    let direct = directory::fetch_directory()
-        .await
-        .and_then(|csv| directory::parse_csv(&csv).map(|servers| (servers, csv)));
-    let result = match direct {
-        Err(direct_error) => recover_directory(&app, &state, &mut cancelled, &direct_error)
-            .await
-            .map(|result| {
-                result.and_then(|csv| directory::parse_csv(&csv).map(|servers| (servers, csv)))
-            })
-            .unwrap_or(Err(direct_error)),
-        Ok(verified) => Ok(verified),
-    };
-    {
-        let mut directory = state.directory.lock().unwrap();
-        directory.refreshing = false;
-        let update = result.and_then(|(servers, csv)| {
-            directory.store.commit_directory(csv)?;
-            directory.fetched_at = directory.store.verified_csv().map(|(_, at)| at);
-            directory.servers = servers;
-            Ok(())
-        });
-        directory.error = update.err();
-    }
-    emit_list(&app)
-}
-
-async fn recover_directory(
-    app: &AppHandle,
-    state: &AppState,
-    cancelled: &mut watch::Receiver<()>,
-    direct_error: &str,
-) -> Option<Result<String, String>> {
-    if cancelled.has_changed().unwrap_or(true)
-        || state.quitting.load(Ordering::Acquire)
-        || state.operation.try_lock().is_err()
-        || !matches!(
-            state.session.lock().unwrap().phase,
-            Phase::Disconnected | Phase::Failed | Phase::Preview
-        )
-    {
-        return None;
-    }
-    if !confirm(app, "Use directory recovery?",
-        "VPN Gate’s HTTPS directory is unavailable. Allow this refresh to try the HTTP list and your configured mirrors, then use a temporary volunteer relay to look up and fetch the official HTTPS directory? HTTP lists can be changed in transit, and mirrors can be out of date. Only the official HTTPS list can update your cache.",
-        "Use Recovery").await {
-        return None;
-    }
-    let _recovery = state.recovery_lock.lock().await;
-    if cancelled.has_changed().unwrap_or(true) || state.quitting.load(Ordering::Acquire) {
-        return None;
-    }
-    let mirrors = state
+    let sources = state
         .directory
         .lock()
         .unwrap()
         .store
         .preferences()
-        .recovery_mirrors
+        .directory_sources
         .clone();
-    let log = std::sync::Arc::new(RecoveryLog::start());
-    log.record(format_args!(
-        "Directory recovery started at Unix time {}.",
-        unix_seconds()
-    ));
-    log.record(format_args!("Direct HTTPS: {direct_error}"));
-    let outcome = tokio::select! {
-        biased;
-        _ = cancelled.changed() => Err("Directory recovery was cancelled.".into()),
-        result = recovery::fetch(&mirrors, log.clone()) => result,
-    };
-    match &outcome {
-        Ok(_) => log.record("Recovery completed with a verified HTTPS directory."),
-        Err(error) => log.record(error),
+    let result = directory::fetch_directory(&sources).await;
+    {
+        let mut directory = state.directory.lock().unwrap();
+        directory.refreshing = false;
+        let update = result.and_then(|download| {
+            directory
+                .store
+                .commit_directory(download.csv, download.source)?;
+            directory.fetched_at = directory.store.cached_csv().map(|(_, at)| at);
+            directory.servers = download.servers;
+            Ok(())
+        });
+        directory.error = update.err();
     }
-    Some(outcome)
+    emit_list(&app)
 }
 
 #[tauri::command]
@@ -438,9 +381,6 @@ async fn connect_relays(app: AppHandle, relays: Vec<Server>, quick: bool) {
     if state.teardown.try_lock().is_err() {
         return;
     }
-    state.recovery_cancel.send_replace(());
-    let recovery = state.recovery_lock.lock().await;
-    drop(recovery);
     if !confirm_first_use(&app).await || state.quitting.load(Ordering::Acquire) {
         return;
     }
@@ -740,18 +680,18 @@ fn set_preferences(
 }
 
 #[tauri::command]
-fn set_recovery_mirrors(
+fn set_directory_sources(
     app: AppHandle,
-    mirrors: Option<Vec<String>>,
+    sources: Option<Vec<String>>,
 ) -> Result<Preferences, String> {
-    let mirrors = mirrors
-        .map(recovery::validate_mirrors)
+    let sources = sources
+        .map(directory::validate_sources)
         .transpose()?
-        .unwrap_or_else(recovery::default_mirrors);
+        .unwrap_or_else(directory::default_sources);
     let state = app.state::<AppState>();
     let mut directory = state.directory.lock().unwrap();
     let mut next = directory.store.preferences().clone();
-    next.recovery_mirrors = mirrors;
+    next.directory_sources = sources;
     directory.store.set_preferences(next.clone())?;
     drop(directory);
     next.launch_at_login = macos::login_enabled();
@@ -762,23 +702,6 @@ fn set_recovery_mirrors(
 #[tauri::command]
 fn enable_notifications() {
     macos::request_notifications();
-}
-
-#[tauri::command]
-fn open_recovery_log() -> Result<(), String> {
-    let path = RecoveryLog::path()
-        .filter(|path| path.is_file())
-        .ok_or("Run directory recovery once to create a log.")?;
-    let status = std::process::Command::new("/usr/bin/open")
-        .arg("-t")
-        .arg(path)
-        .status()
-        .map_err(|err| err.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("Could not open the recovery log.".into())
-    }
 }
 
 #[tauri::command]
@@ -800,9 +723,9 @@ fn show_settings(app: &AppHandle) -> tauri::Result<()> {
             WebviewUrl::App("index.html?window=settings".into()),
         )
         .title("VPN Gate Connect Settings")
-        .inner_size(440.0, 410.0)
+        .inner_size(540.0, 650.0)
         .min_inner_size(420.0, 390.0)
-        .resizable(false)
+        .resizable(true)
         .build()?,
     };
     window.show()?;
@@ -945,12 +868,9 @@ fn request_quit(app: &AppHandle) {
     if state.quitting.swap(true, Ordering::AcqRel) {
         return;
     }
-    state.recovery_cancel.send_replace(());
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
-        let recovery = state.recovery_lock.lock().await;
-        drop(recovery);
         if disconnect(app.clone()).await {
             state.can_exit.store(true, Ordering::Release);
             app.exit(0);
@@ -1028,7 +948,7 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 pub fn run() {
     let store = Store::open_default().expect("Application Support directory");
     let (servers, fetched_at) = store
-        .verified_csv()
+        .cached_csv()
         .and_then(|(csv, at)| {
             directory::parse_csv(csv)
                 .ok()
@@ -1052,8 +972,6 @@ pub fn run() {
                 refreshing: false,
             }),
             refresh_lock: AsyncMutex::new(()),
-            recovery_lock: AsyncMutex::new(()),
-            recovery_cancel: watch::channel(()).0,
             session: Mutex::new(UiStatus {
                 phase,
                 ..UiStatus::default()
@@ -1075,11 +993,10 @@ pub fn run() {
             status,
             preferences,
             set_preferences,
-            set_recovery_mirrors,
+            set_directory_sources,
             enable_notifications,
             open_settings,
-            open_privacy_policy,
-            open_recovery_log
+            open_privacy_policy
         ])
         .menu(app_menu)
         .on_menu_event(menu_event)

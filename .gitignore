@@ -7,3 +7,6 @@ src-tauri/gen/
 apps/desktop/dist/
 *.ovpn
 packaging/dist/
+
+# Downloaded public directory snapshot (not application source)
+/www.vpngate.net

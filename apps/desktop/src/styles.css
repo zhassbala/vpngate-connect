@@ -182,21 +182,15 @@ button:not(:disabled):hover, select:not(:disabled):hover { border-color: var(--s
 .privacy p { color: var(--secondary); margin: 6px 0; }
 .privacy button { padding-left: 0; padding-right: 0; }
 .settings-error { color: var(--alert); }
-.recovery-settings { margin-top: 20px; }
-.recovery-settings summary { font-size: 14px; font-weight: 600; }
-.recovery-settings label { display: block; margin-top: 10px; font-weight: 600; }
-.recovery-settings p { margin: 4px 0 8px; color: var(--secondary); }
-.recovery-settings p.settings-error { color: var(--alert); }
-.recovery-settings textarea {
-  display: block;
-  width: 100%;
-  padding: 8px;
-  resize: vertical;
-  overflow-wrap: anywhere;
-  border: 1px solid var(--stroke);
-  border-radius: var(--radius);
-  background: var(--panel);
-  color: var(--text);
-  font: inherit;
+.directory-sources { margin-top: 20px; }
+.directory-sources h2 { font-size: 14px; margin: 0; }
+.directory-sources p { margin: 6px 0 8px; color: var(--secondary); }
+.directory-sources p.settings-error { color: var(--alert); }
+.source-list { padding-left: 24px; }
+.source-list li { margin: 10px 0; }
+.source-list input {
+  width: 100%; padding: 8px; border: 1px solid var(--stroke);
+  border-radius: var(--radius); background: var(--panel); color: var(--text); font: inherit;
 }
-.recovery-settings .actions { justify-content: flex-end; margin-top: 8px; }
+.source-controls { display: flex; gap: 6px; justify-content: flex-end; margin-top: 5px; }
+.directory-sources .actions { justify-content: flex-end; flex-wrap: wrap; margin-top: 8px; }

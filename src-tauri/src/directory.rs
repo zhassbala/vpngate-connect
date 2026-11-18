@@ -12,92 +12,123 @@ pub const HTTPS_URL: &str = "https://www.vpngate.net/api/iphone/";
 pub(crate) const HTTP_URL: &str = "http://www.vpngate.net/api/iphone/";
 pub(crate) const MAX_BODY: u64 = 8 * 1024 * 1024;
 
-pub async fn fetch_directory() -> Result<String, String> {
-    fetch_https(HTTPS_URL).await
+pub const MAX_SOURCES: usize = 10;
+pub const SOURCE_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub fn default_sources() -> Vec<String> {
+    [
+        HTTP_URL,
+        "https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/main/data/vpngate.csv",
+        "https://raw.githubusercontent.com/funcra/vg-mirror/main/servers.csv",
+        HTTPS_URL,
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect()
 }
 
-async fn fetch_https(url: &str) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .no_proxy()
-        .redirect(Policy::none())
-        .connect_timeout(Duration::from_secs(5))
-        .user_agent(concat!("VPNGateConnect/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(safe_request_error)?;
-
-    get_text(&client, url, Duration::from_secs(12))
-        .await
-        .map_err(|err| format!("VPN Gate directory is unavailable over HTTPS: {err}"))
-}
-
-async fn get_text(
-    client: &reqwest::Client,
-    url: &str,
-    timeout: Duration,
-) -> Result<String, String> {
-    let response = client
-        .get(url)
-        .timeout(timeout)
-        .send()
-        .await
-        .map_err(safe_request_error)?;
-    response_text(response).await
-}
-
-pub(crate) async fn unverified_candidates() -> Result<(String, std::net::Ipv4Addr), String> {
-    let url = Url::parse(HTTP_URL).expect("official HTTP URL");
-    let client = recovery_client(&url).await?;
-    let response = client
-        .get(url)
-        .timeout(Duration::from_secs(8))
-        .send()
-        .await
-        .map_err(safe_request_error)?;
-    let destination = match response.remote_addr().map(|address| address.ip()) {
-        Some(IpAddr::V4(ip)) if crate::protocol::is_public_ipv4(ip) => ip,
-        _ => return Err("The recovery directory did not use a public IPv4 endpoint.".into()),
-    };
-    Ok((response_text(response).await?, destination))
-}
-
-pub(crate) fn mirror_url(input: &str) -> Result<Url, String> {
-    let url = Url::parse(input).map_err(|_| "Enter a full HTTPS CSV URL.")?;
-    if url.scheme() != "https"
+pub fn source_url(input: &str) -> Result<Url, String> {
+    let url = Url::parse(input).map_err(|_| "Enter a full HTTP or HTTPS CSV URL.")?;
+    if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
-        || url.port_or_known_default() != Some(443)
+        || url.port_or_known_default() != Some(if url.scheme() == "https" { 443 } else { 80 })
     {
         return Err(
-            "Use a public HTTPS CSV URL without credentials, a fragment, or a custom port.".into(),
+            "Use a public HTTP or HTTPS CSV URL without credentials, a fragment, or a custom port."
+                .into(),
         );
     }
     Ok(url)
 }
 
-pub(crate) async fn mirror_candidates(address: &str) -> Result<String, String> {
-    let url = mirror_url(address)?;
-    let client = recovery_client(&url).await?;
-    get_text(&client, url.as_str(), Duration::from_secs(8)).await
+pub fn validate_sources(sources: Vec<String>) -> Result<Vec<String>, String> {
+    let mut result = Vec::new();
+    for line in sources {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.len() > 1024 {
+            return Err("Each source URL must be at most 1,024 bytes.".into());
+        }
+        let url = source_url(line)?.to_string();
+        if !result.contains(&url) {
+            result.push(url);
+        }
+    }
+    if result.is_empty() || result.len() > MAX_SOURCES {
+        return Err(format!(
+            "Use between 1 and {MAX_SOURCES} directory sources."
+        ));
+    }
+    Ok(result)
 }
 
-async fn recovery_client(url: &Url) -> Result<reqwest::Client, String> {
-    let host = url.host_str().ok_or("Missing recovery source host.")?;
-    let port = url
-        .port_or_known_default()
-        .ok_or("Missing recovery source port.")?;
-    // Pin the connection to the checked DNS answers and disable redirects and proxies.
+pub struct DownloadedDirectory {
+    pub csv: String,
+    pub servers: Vec<Server>,
+    pub source: String,
+}
+
+pub async fn fetch_directory(sources: &[String]) -> Result<DownloadedDirectory, String> {
+    fetch_in_order(sources, SOURCE_TIMEOUT, fetch_source).await
+}
+
+async fn fetch_in_order<F, Fut>(
+    sources: &[String],
+    timeout: Duration,
+    mut fetch: F,
+) -> Result<DownloadedDirectory, String>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    let mut errors = Vec::new();
+    for (index, source) in sources.iter().enumerate() {
+        let attempt = tokio::time::timeout(timeout, async {
+            let csv = fetch(source.clone()).await?;
+            let servers = parse_csv(&csv)?;
+            Ok::<_, String>(DownloadedDirectory {
+                csv,
+                servers,
+                source: source.clone(),
+            })
+        })
+        .await;
+        match attempt {
+            Ok(Ok(directory)) => return Ok(directory),
+            Ok(Err(error)) => errors.push(format!("Source {}: {error}", index + 1)),
+            Err(_) => errors.push(format!("Source {}: timed out", index + 1)),
+        }
+    }
+    Err(if errors.is_empty() {
+        "No directory sources configured.".into()
+    } else {
+        format!("All directory sources failed. {}", errors.join("; "))
+    })
+}
+
+async fn fetch_source(address: String) -> Result<String, String> {
+    let url = source_url(&address)?;
+    let host = url.host_str().ok_or("Missing source host.")?;
+    let port = url.port_or_known_default().ok_or("Missing source port.")?;
+    // Pin DNS answers to public addresses; keep TLS hostname/certificate validation.
     let addresses = public_addresses(host, port).await?;
-    reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .https_only(url.scheme() == "https")
         .no_proxy()
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(4))
+        .timeout(SOURCE_TIMEOUT)
+        .user_agent(concat!("VPNGateConnect/", env!("CARGO_PKG_VERSION")))
         .resolve_to_addrs(host, &addresses)
         .build()
-        .map_err(|err| err.to_string())
+        .map_err(safe_request_error)?;
+    let response = client.get(url).send().await.map_err(safe_request_error)?;
+    response_text(response).await
 }
 
 async fn public_addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
@@ -351,25 +382,106 @@ mod tests {
         assert!(servers[0].ca_pem.contains("BEGIN CERTIFICATE"));
     }
 
-    #[tokio::test]
-    async fn refuses_cleartext_directory() {
-        let error = fetch_https("http://127.0.0.1:1/").await.unwrap_err();
-        assert!(error.contains("HTTPS"));
+    #[test]
+    fn validates_http_and_https_sources_preserving_order() {
+        let sources = validate_sources(vec![
+            format!(" {HTTP_URL} "),
+            HTTPS_URL.into(),
+            HTTP_URL.into(),
+        ])
+        .unwrap();
+        assert_eq!(sources, [HTTP_URL, HTTPS_URL]);
+        for url in [
+            "ftp://example.com/list",
+            "https://user:pass@example.com/",
+            "https://example.com/#fragment",
+            "http://example.com:8080/",
+        ] {
+            assert!(source_url(url).is_err(), "{url}");
+        }
+        assert!(validate_sources(vec![]).is_err());
+        assert!(validate_sources(
+            (0..=MAX_SOURCES)
+                .map(|i| format!("https://example.com/{i}"))
+                .collect()
+        )
+        .is_err());
     }
 
     #[tokio::test]
-    #[ignore = "talks to www.vpngate.net"]
+    async fn fallback_skips_errors_invalid_csv_and_timeouts_and_stops_on_success() {
+        let sources: Vec<String> = ["error", "invalid", "timeout", "good", "unused"]
+            .map(str::to_string)
+            .into();
+        let mut attempted = Vec::new();
+        let csv = sample_csv(&ovpn("203.0.113.9"), "203.0.113.9", "vpn-a");
+        let result = fetch_in_order(&sources, Duration::from_millis(30), |source| {
+            attempted.push(source.clone());
+            let csv = csv.clone();
+            async move {
+                match source.as_str() {
+                    "error" => Err("HTTP 503".into()),
+                    "invalid" => Ok("<html>not a directory</html>".into()),
+                    "timeout" => {
+                        std::future::pending::<()>().await;
+                        unreachable!()
+                    }
+                    "good" => Ok(csv),
+                    _ => panic!("must stop after first usable catalog"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(attempted, ["error", "invalid", "timeout", "good"]);
+        assert_eq!(result.source, "good");
+        assert_eq!(result.servers.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn all_failures_are_reported() {
+        let error = fetch_in_order(
+            &["a".into(), "b".into()],
+            Duration::from_secs(1),
+            |_| async { Err("HTTP 503".into()) },
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(error.contains("Source 1: HTTP 503"));
+        assert!(error.contains("Source 2: HTTP 503"));
+    }
+
+    #[tokio::test]
+    async fn rejects_private_source_addresses() {
+        assert!(fetch_source("http://127.0.0.1/".into())
+            .await
+            .unwrap_err()
+            .contains("public IPv4"));
+    }
+
+    #[test]
+    #[ignore = "set VPNGATE_TEST_CSV to a downloaded public CSV file"]
+    fn parses_downloaded_source_with_the_application_parser() {
+        let path = std::env::var("VPNGATE_TEST_CSV").unwrap();
+        let csv = std::fs::read_to_string(path).unwrap();
+        assert_eq!(
+            csv.lines().last().map(str::trim),
+            Some("*"),
+            "incomplete catalog"
+        );
+        let relays = parse_csv(&csv).unwrap();
+        println!("Parsed {} compatible relays", relays.len());
+        assert!(relays.len() > 10);
+    }
+
+    #[tokio::test]
+    #[ignore = "downloads public directories; set VPNGATE_TEST_SOURCE to verify a specific source"]
     async fn live_fetch_parses_the_public_directory() {
-        let fetched = fetch_directory().await.unwrap();
-        let servers = parse_csv(&fetched).unwrap();
-        assert!(servers.len() > 10, "{}", servers.len());
-        assert!(servers.iter().all(|server| !server.cert_pem.is_empty()));
-    }
-
-    #[tokio::test]
-    async fn unreachable_https_returns_an_error() {
-        let err = fetch_https("https://127.0.0.1:1/").await.unwrap_err();
-        assert!(err.contains("HTTPS"));
-        assert!(parse_csv("").is_err());
+        let sources = std::env::var("VPNGATE_TEST_SOURCE")
+            .map(|url| vec![url])
+            .unwrap_or_else(|_| default_sources());
+        let directory = fetch_directory(&sources).await.unwrap();
+        assert!(directory.servers.len() > 10, "{}", directory.servers.len());
     }
 }

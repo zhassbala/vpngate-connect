@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "VPN Gate Connect",
-  "version": "0.1.0",
+  "version": "0.0.2",
   "identifier": "app.vpngateconnect",
   "build": {
     "frontendDist": "../apps/desktop/dist",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeDevCommand": "cargo build --locked --manifest-path src-tauri/Cargo.toml --bin helper --bin directory-worker && npm --prefix apps/desktop run dev",
+    "beforeDevCommand": "cargo build --locked --manifest-path src-tauri/Cargo.toml --bin helper && npm --prefix apps/desktop run dev",
     "beforeBuildCommand": "npm --prefix apps/desktop run build"
   },
   "app": {
