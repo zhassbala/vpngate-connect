@@ -1,0 +1,48 @@
+[package]
+name = "vpngate-connect"
+version = "0.1.0"
+edition = "2021"
+description = "Unofficial client for the public VPN Gate relays"
+license = "MIT"
+publish = false
+default-run = "vpngate-connect"
+
+[lib]
+name = "vpngate_connect"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "vpngate-connect"
+path = "src/main.rs"
+
+[[bin]]
+name = "helper"
+path = "src/bin/helper.rs"
+
+[[bin]]
+name = "render-config"
+path = "src/bin/render-config.rs"
+
+[[bin]]
+name = "directory-worker"
+path = "src/bin/directory-worker.rs"
+
+[dependencies]
+base64 = "0.22"
+dirs = "6"
+libc = "0.2"
+pem = "3"
+smoltcp = { version = "0.12", default-features = false, features = ["std", "log", "medium-ip", "proto-ipv4", "socket-tcp", "socket-dns"] }
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+x509-parser = "0.17"
+
+[dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }

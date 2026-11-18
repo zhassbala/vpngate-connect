@@ -1,0 +1,15 @@
+VPN Gate Connect
+Copyright (c) 2026 the VPN Gate Connect authors
+Licensed under the MIT License.
+
+This application is unofficial and is not affiliated with the University of
+Tsukuba or SoftEther Corporation.
+
+The bundled OpenVPN application is a separate executable distributed under
+GPL version 2 with the OpenSSL exception. OpenSSL is distributed under the
+Apache License 2.0. For license terms, corresponding source archives, and
+build instructions for this bundle, see the Sources directory alongside this
+notice.
+
+VPN Gate publishes its logging policy at:
+https://www.vpngate.net/en/about_abuse.aspx

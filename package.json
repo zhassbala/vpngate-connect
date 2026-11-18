@@ -1,0 +1,12 @@
+{
+  "name": "vpngate-connect",
+  "private": true,
+  "scripts": {
+    "dev": "PATH=\"$HOME/.cargo/bin:$PATH\" tauri dev",
+    "build": "bash scripts/package-macos.sh",
+    "tauri": "PATH=\"$HOME/.cargo/bin:$PATH\" tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}
